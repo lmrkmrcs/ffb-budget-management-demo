@@ -22,9 +22,25 @@ There was also a hard constraint: **office computers had no admin rights.** Noth
 
 ## Screenshots
 
+![Dashboard](screenshots/03_dashboard.png)
+
+*The dashboard, rebuilt for a mill manager rather than an analyst. It opens with a plain-language verdict, ranks sites by cost per tonne worst first, splits the one category that dominates spending away from the rest so the smaller bars are readable, and lists changes by ringgit moved rather than by percentage.*
+
 ![Budget web interface](screenshots/02_web_ui.png)
 
 *Budget view for one site and financial year, category breakdown with amounts, percentage of total, and inline editing. Labels are bilingual throughout (`SITE / TAPAK`, `FINANCIAL YEAR / TAHUN`, `Estimate / Anggaran`).*
+
+![Cost entry with sub-items](screenshots/05_subitems.png)
+
+*Cost entry. Transport breaks down into sub-items, indented under their parent. The parent keeps its own authoritative figure, and the app reports whether the sub-items reconcile to it instead of silently overwriting it.*
+
+![Settings, sites and per-site categories](screenshots/04_settings.png)
+
+*Settings. Sites are added, renamed and removed here, and each site switches off the cost categories it never uses. Hidden categories stay in the shared list and keep any figures already saved.*
+
+![Settings, cost categories](screenshots/06_categories.png)
+
+*The shared category list, reorderable, with one level of sub-items. New categories can be added as a main line or nested under an existing one.*
 
 ![Control panel](screenshots/01_control_panel.png)
 
@@ -118,12 +134,58 @@ Every label exists in both English and Bahasa Malaysia, because office staff wor
 
 Reports render in whichever language is selected, so the same system serves both audiences.
 
+### 5. Structure the office can change without calling me
+
+The first version hardcoded everything: three sites, fourteen cost categories, three financial years. That was fine until the mill wanted a fourth collecting centre and a cost line nobody had thought of. Every one of those changes needed a developer, which is a bad place to leave a system you are about to hand over.
+
+Sites and categories are now data, editable from a Settings screen. Categories are a single shared list rather than one list per site, so the dashboard and the reports can still compare sites against each other. Sites that do not use a category switch it off instead:
+
+```python
+def _migrate(data):
+    """Fill in fields added after v1.0 so older budget_data.json files still load.
+    `hidden` is the per-site list of category keys that site doesn't use."""
+    for site in data.get("sites", {}).values():
+        if not isinstance(site.get("hidden"), list):
+            site["hidden"] = []
+    return data
+```
+
+Switching a category off never deletes anything. Saving merges over the stored costs, so a figure belonging to a hidden category survives untouched rather than being quietly zeroed.
+
+Categories also support one level of sub-items, because the source workbook broke transport down into diesel, road tax, insurance and so on. The parent keeps its own authoritative figure and **never** auto-sums its children. That sounds like the obvious feature to build, and it was the original plan, but the sub-item rows were all still empty while the parent held real money, so a rollup would have wiped the transport figure at every site on first load. The app reports whether the children reconcile and offers a button to roll them up, and leaves the decision to the user.
+
+Because a sub-item is part of its parent's figure, totals count top-level categories only:
+
+```python
+def get_total(costs, cats=None):
+    """Grand total sums TOP-LEVEL categories only. A sub-item is a breakdown of its
+    parent, so counting both would double up. This matches the spreadsheet, where the
+    GRAND TOTAL row adds the numbered items and ignores the dashed sub-item rows."""
+    child_keys = {c["key"] for c in (cats or []) if c.get("parent")}
+    return sum(v for k, v in costs.items()
+               if isinstance(v, (int, float)) and k not in child_keys)
+```
+
+### 6. A dashboard for a mill manager, not for an analyst
+
+The first dashboard looked good and did its job badly. Reviewing it honestly turned up several problems, and all of them came from designing for someone who reads charts for a living:
+
+- It led with a total, which is just a sum. It never answered the question the page exists to answer.
+- The alerts ranked by percentage change, so the top alert was a category that went from RM 615 to RM 30,100. Technically "up 4797%", actually 0.07% of spend. A RM 4.2 million swing elsewhere ranked nowhere.
+- Purchase of FFB is around 95% of all spending, so on a shared axis every other bar was an invisible stub.
+- One tile counted "active costs". It looked like a metric. No decision ever changed because of it.
+
+The rebuild leads with a sentence in plain language, promotes cost per tonne (the number a mill actually runs on) to first position, ranks sites worst first, splits the dominant category out so the rest are legible, and ranks changes by ringgit moved with anything under RM 5,000 filtered out entirely. It carries about half the content of the old one.
+
 ## Feature summary
 
 | Area | What it does |
 |---|---|
 | **Budgeting** | Per-site budgets across financial years (`2324`, `2425`, `2526`), year-on-year comparison |
-| **Categories** | 14 cost lines, FFB purchase & transport, office, quarters, loading ramp, weighbridge, gen set, tools, rental, commission, and more |
+| **Categories** | 15 cost lines, FFB purchase & transport, office, quarters, loading ramp, weighbridge, gen set, tools, rental, commission, and more, plus one level of sub-items |
+| **Editable structure** | Sites and categories added, renamed, reordered and removed from the app, no code change |
+| **Per-site categories** | One shared category list, with each site switching off the lines it never uses |
+| **Dashboard** | Plain-language verdict, cost per tonne, sites ranked worst first, changes ranked by ringgit moved |
 | **Bilingual** | Full EN / MS labelling throughout UI and reports |
 | **Reporting** | Printable HTML reports with configurable signatory blocks for sign-off |
 | **Access** | LAN-wide, any PC or phone on the same WiFi, reached via QR code |
@@ -131,13 +193,17 @@ Reports render in whichever language is selected, so the same system serves both
 
 ## Tech
 
-**Python (stdlib `http.server`, `json`, `threading`) · Tkinter · React · PyInstaller**, around 3,000 lines across server, control panel and front end.
+**Python (stdlib `http.server`, `json`, `threading`) · Tkinter · React · PyInstaller**, around 3,400 lines across server, control panel and front end.
 
 ## What I learned
 
 The interesting constraint here wasn't technical complexity, it was **deployment reality**. The best-engineered solution that can't be installed is worth nothing. Writing the server against `http.server` meant it ran anywhere Python did, and packaging it as an `.exe` meant it ran even where Python didn't.
 
 The QR code taught me the same lesson at smaller scale: reach the user where they already are. Staff weren't going to type `http://192.168.x.x:7066` into a phone browser, but they would scan a code.
+
+Rebuilding the dashboard taught me a harder one. My first version was the better looking of the two and the less useful, because I had quietly designed it for someone like me. Ranking alerts by percentage felt rigorous and put a RM 615 line item at the top of a manager's screen while a RM 4.2 million movement sat unmentioned. Being useful to a non-technical user is a design problem, not a decoration problem, and the fix was mostly deleting things.
+
+Making the structure editable taught me the third: hardcoding the shape of the data quietly makes you a permanent dependency. A system nobody but me can extend is not finished, it is just handed over.
 
 ## Author
 
